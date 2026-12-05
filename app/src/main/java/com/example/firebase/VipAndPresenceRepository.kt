@@ -2,11 +2,9 @@ package com.example.firebase
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.media.MediaDrm
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
-import java.util.UUID
 import com.example.BuildConfig
 import com.example.R
 import com.example.network.VercelApiClient
@@ -3150,9 +3148,7 @@ class VipAndPresenceRepository(
       } catch (_: Exception) {
         ""
       }
-      val widevineHex = resolveWidevineDeviceUniqueHex()
       val raw = listOf(
-        widevineHex,
         androidId,
         appCtx.packageName,
         Build.BOARD.orEmpty(),
@@ -3161,40 +3157,13 @@ class VipAndPresenceRepository(
         Build.HARDWARE.orEmpty(),
         Build.MANUFACTURER.orEmpty(),
         Build.MODEL.orEmpty(),
+        Build.PRODUCT.orEmpty(),
         "A9X_V5_DEVICE",
       ).joinToString("|")
       val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
       val computed = digest.joinToString("") { "%02x".format(it) }
       cachedDeviceShieldId = computed
       return computed
-    }
-
-    private fun resolveWidevineDeviceUniqueHex(): String {
-      var drm: MediaDrm? = null
-      return try {
-        val widevineUuid = UUID(-0x121074568629b532L, -0x5c37d8232ae2de13L)
-        drm = MediaDrm(widevineUuid)
-        val idBytes = drm.getPropertyByteArray(MediaDrm.PROPERTY_DEVICE_UNIQUE_ID)
-        if (idBytes.isNotEmpty()) {
-          idBytes.joinToString("") { "%02x".format(it) }
-        } else {
-          ""
-        }
-      } catch (_: Throwable) {
-        ""
-      } finally {
-        try {
-          if (drm != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-              drm.close()
-            } else {
-              @Suppress("DEPRECATION")
-              drm.release()
-            }
-          }
-        } catch (_: Throwable) {
-        }
-      }
     }
 
     fun reportTamperBanAsync(context: Context, reason: String) {
