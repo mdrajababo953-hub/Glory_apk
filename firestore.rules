@@ -1,0 +1,895 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny blocks ALL legacy V1-V4 collections immediately
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHex64(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidDeviceId(id) {
+      return isValidHex64(id);
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isGoogleAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/v5_admins/$(request.auth.uid)) ||
+        (
+          'email' in request.auth.token &&
+          request.auth.token.email == 'mdrajababof23456@gmail.com' &&
+          request.auth.token.get('email_verified', false) == true
+        )
+      );
+    }
+
+    function vaultExists() {
+      return exists(/databases/$(database)/documents/v5_admin_vault/credentials);
+    }
+
+    function vaultData() {
+      return get(/databases/$(database)/documents/v5_admin_vault/credentials).data;
+    }
+
+    function bootstrapPassHash() {
+      return '49d2ed280d377e82d46afa0dff57b54e95ca4bd6f9c6c9ba4270a4c9e90d7b6e';
+    }
+
+    function isSessionMatchingVault(sess) {
+      let v = get(/databases/$(database)/documents/v5_admin_vault/credentials).data;
+      return sess.passHash == v.passwordHash &&
+             sess.passwordVersion == v.passwordVersion;
+    }
+
+    function checkActiveSessionDoc(sess) {
+      return sess.adminEmail == 'mdrajababof23456@gmail.com' && (
+        vaultExists()
+          ? isSessionMatchingVault(sess)
+          : (sess.passHash == bootstrapPassHash())
+      );
+    }
+
+    function matchesAdminCredentials(emailLower, passHash) {
+      return emailLower == 'mdrajababof23456@gmail.com' &&
+             isValidHex64(passHash) && (
+               vaultExists()
+                 ? (vaultData().adminEmail == emailLower && vaultData().passwordHash == passHash)
+                 : (passHash == bootstrapPassHash())
+             );
+    }
+
+    function isValidActiveSession(sessionId) {
+      return isValidHex64(sessionId) &&
+             exists(/databases/$(database)/documents/v5_admin_sessions/$(sessionId)) &&
+             checkActiveSessionDoc(get(/databases/$(database)/documents/v5_admin_sessions/$(sessionId)).data);
+    }
+
+    function checkAdminOpData(opData, allowedActions) {
+      return opData.action in allowedActions &&
+             isValidActiveSession(opData.sessionId);
+    }
+
+    function checkAdminOp(opId, allowedActions) {
+      return existsAfter(/databases/$(database)/documents/v5_admin_ops/$(opId)) &&
+             checkAdminOpData(getAfter(/databases/$(database)/documents/v5_admin_ops/$(opId)).data, allowedActions);
+    }
+
+    function checkConfigAfterOp(cfgData, allowedActions) {
+      return 'lastOpId' in cfgData &&
+             isValidHex64(cfgData.lastOpId) &&
+             checkAdminOp(cfgData.lastOpId, allowedActions);
+    }
+
+    function isAdminActionIn(allowedActions) {
+      return isGoogleAdmin() || (
+        'lastOpId' in request.resource.data &&
+        isValidHex64(request.resource.data.lastOpId) &&
+        checkAdminOp(request.resource.data.lastOpId, allowedActions)
+      );
+    }
+
+    function isAdminAuthorizedForWrite(actionName) {
+      return isAdminActionIn([actionName]);
+    }
+
+    function isValidVaultListToken(listToken) {
+      return isValidHex64(listToken) &&
+             vaultExists() &&
+             vaultData().listToken == listToken;
+    }
+
+    function isValidVipKey(data) {
+      return data.active is bool &&
+             (!('deleted' in data) || data.deleted is bool) &&
+             (!('durationDays' in data) || (data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 30)) &&
+             (!('durationHours' in data) || (data.durationHours is int && data.durationHours >= 1 && data.durationHours <= 720)) &&
+             (!('maxUsers' in data) || (data.maxUsers is int && data.maxUsers >= 1 && data.maxUsers <= 10000)) &&
+             (!('usedCount' in data) || (data.usedCount is int && data.usedCount >= 0 && data.usedCount <= 10000)) &&
+             (!('maxUsers' in data) || !('usedCount' in data) || data.usedCount <= data.maxUsers) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 160)) &&
+             (!('used' in data) || data.used is bool) &&
+             (!('usedByUid' in data) || (data.usedByUid is string && data.usedByUid.size() <= 128)) &&
+             (!('usedByDeviceId' in data) || (data.usedByDeviceId is string && data.usedByDeviceId.size() <= 128)) &&
+             (!('usedByDeviceName' in data) || (data.usedByDeviceName is string && data.usedByDeviceName.size() <= 120)) &&
+             (!('usedByEmail' in data) || (data.usedByEmail is string && data.usedByEmail.size() <= 200)) &&
+             (!('vipSlotToken' in data) || data.vipSlotToken == '' || isValidHex64(data.vipSlotToken)) &&
+             (!('vipVaultVersion' in data) || (data.vipVaultVersion is int && data.vipVaultVersion >= 0)) &&
+             (!('lastOpId' in data) || isValidHex64(data.lastOpId)) &&
+             (!('redeemedAt' in data) || (data.redeemedAt is timestamp && data.redeemedAt <= request.time)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isRedeemingVipKeySlot(keyId) {
+      let curMax = existing().get('maxUsers', 1);
+      let curUsed = existing().get('usedCount', existing().get('used', false) ? 1 : 0);
+      return existing().active == true &&
+             existing().get('deleted', false) == false &&
+             curUsed < curMax &&
+             incoming().active == existing().active &&
+             incoming().get('deleted', false) == existing().get('deleted', false) &&
+             incoming().get('maxUsers', 1) == curMax &&
+             incoming().get('usedCount', curUsed + 1) == curUsed + 1 &&
+             incoming().used == (curUsed + 1 >= curMax) &&
+             isValidDeviceId(incoming().usedByDeviceId) &&
+             incoming().usedByDeviceName is string &&
+             incoming().usedByDeviceName.size() >= 1 &&
+             incoming().usedByDeviceName.size() <= 120 &&
+             (!('usedByUid' in incoming()) || incoming().usedByUid == '' || (isSignedIn() && incoming().usedByUid == request.auth.uid)) &&
+             (!('usedByEmail' in incoming()) || incoming().usedByEmail == '' || (isSignedIn() && 'email' in request.auth.token && incoming().usedByEmail == request.auth.token.email)) &&
+             incoming().redeemedAt is timestamp &&
+             incoming().redeemedAt <= request.time &&
+             (!('durationDays' in existing()) || incoming().durationDays == existing().durationDays) &&
+             (!('durationHours' in existing()) || incoming().durationHours == existing().durationHours) &&
+             (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+             (!('note' in existing()) || incoming().note == existing().note) &&
+             (!('vipSlotToken' in existing()) || incoming().vipSlotToken == existing().vipSlotToken) &&
+             (!('vipVaultVersion' in existing()) || incoming().vipVaultVersion == existing().vipVaultVersion) &&
+             !exists(/databases/$(database)/documents/v5_vip_keys/$(keyId)/redemptions/$(incoming().usedByDeviceId)) &&
+             existsAfter(/databases/$(database)/documents/v5_vip_keys/$(keyId)/redemptions/$(incoming().usedByDeviceId)) &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'used', 'usedCount', 'usedByUid', 'usedByDeviceId', 'usedByDeviceName', 'usedByEmail', 'redeemedAt', 'updatedAt'
+             ]);
+    }
+
+    function isValidRedemption(data) {
+      return isValidDeviceId(data.deviceId) &&
+             data.deviceName is string &&
+             data.deviceName.size() >= 1 && data.deviceName.size() <= 120 &&
+             (!('uid' in data) || (data.uid is string && data.uid.size() <= 128)) &&
+             data.redeemedAt is timestamp && data.redeemedAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBlockedDevice(data) {
+      return isValidDeviceId(data.deviceId) &&
+             data.deviceName is string &&
+             data.deviceName.size() >= 1 && data.deviceName.size() <= 120 &&
+             (!('reason' in data) || (data.reason is string && data.reason.size() <= 200)) &&
+             (!('source' in data) || data.source in ['ADMIN', 'TAMPER_SHIELD']) &&
+             (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 24)) &&
+             data.blocked is bool &&
+             (!('lastOpId' in data) || isValidHex64(data.lastOpId)) &&
+             data.blockedAt is timestamp && data.blockedAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAppUser(data, deviceId) {
+      return isValidDeviceId(deviceId) &&
+             data.deviceId == deviceId &&
+             data.deviceName is string &&
+             data.deviceName.size() >= 1 && data.deviceName.size() <= 120 &&
+             data.appVersion is string &&
+             data.appVersion.size() >= 1 && data.appVersion.size() <= 24 &&
+             data.vipActive is bool &&
+             data.firstSeenAt is timestamp && data.firstSeenAt <= request.time &&
+             data.lastSeenAt is timestamp && data.lastSeenAt <= request.time;
+    }
+
+    function isDeviceAdminLocked(deviceId) {
+      return isValidDeviceId(deviceId) &&
+             exists(/databases/$(database)/documents/v5_admin_lockouts/$(deviceId)) &&
+             get(/databases/$(database)/documents/v5_admin_lockouts/$(deviceId)).data.locked == true;
+    }
+
+    function isValidAdminLockout(data) {
+      return isValidDeviceId(data.deviceId) &&
+             data.deviceName is string &&
+             data.deviceName.size() >= 1 && data.deviceName.size() <= 120 &&
+             data.failedAttempts is int &&
+             data.failedAttempts >= 0 && data.failedAttempts <= 50 &&
+             data.locked is bool &&
+             (!('reason' in data) || (data.reason is string && data.reason.size() <= 200)) &&
+             (!('lastOpId' in data) || isValidHex64(data.lastOpId)) &&
+             data.lastAttemptAt is timestamp && data.lastAttemptAt <= request.time &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('lockedAt' in data) || (data.lockedAt is timestamp && data.lockedAt <= request.time));
+    }
+
+    function isOptStr(data, k, maxLen) {
+      let v = data.get(k, '');
+      return v is string && v.size() <= maxLen;
+    }
+
+    function isOptHttpUrl(data, k) {
+      let v = data.get(k, '');
+      return v is string && v.size() <= 500 && (v == '' || v.matches('^https?://.+'));
+    }
+
+    function isOptHttpsUrl(data, k) {
+      let v = data.get(k, '');
+      return v is string && v.size() <= 300 && (v == '' || v.matches('^https://.+'));
+    }
+
+    function isOptPinnedHashes(data) {
+      let v = data.get('pinnedCertHashes', '');
+      return v is string && v.size() <= 300 && (v == '' || v.matches('^[a-f0-9]{64}(,[a-f0-9]{64}){0,3}$'));
+    }
+
+    function isValidAppConfig(data) {
+      return data.get('maintenanceMode', false) is bool &&
+             data.get('vipOnlyLaunch', false) is bool &&
+             data.get('terminalInputLocked', false) is bool &&
+             data.get('blockNewRedemptions', false) is bool &&
+             data.get('allowDismissUpdate', true) is bool &&
+             data.get('autoClearTopLogs', true) is bool &&
+             data.get('showLineNumbers', false) is bool &&
+             data.get('terminalWordWrap', false) is bool &&
+             data.get('showCopyLogBtn', true) is bool &&
+             data.get('confirmDeleteAccount', true) is bool &&
+             data.get('vipWingsEnabled', true) is bool &&
+             data.get('showLiveCounter', false) is bool &&
+             data.get('allowFloatingWindow', true) is bool &&
+             data.get('showQuickMacros', true) is bool &&
+             data.get('showDeleteAccountBtn', true) is bool &&
+             data.get('autoScrollTerminal', true) is bool &&
+             data.get('autoClearOnRestart', false) is bool &&
+             data.get('compactHeaderMode', false) is bool &&
+             isOptStr(data, 'maintenanceMessage', 200) &&
+             isOptStr(data, 'forceUpdateTitle', 80) &&
+             isOptStr(data, 'announcement', 300) &&
+             data.get('bannerAccent', 'GOLD') in ['GOLD', 'CYAN', 'EMERALD', 'CRIMSON'] &&
+             isOptHttpUrl(data, 'forceUpdateUrl') &&
+             isOptHttpUrl(data, 'supportUrl') &&
+             isOptHttpUrl(data, 'channelUrl') &&
+             isOptStr(data, 'appTitleOverride', 40) &&
+             isOptStr(data, 'appSubtitleOverride', 60) &&
+             data.get('terminalFontSizeSp', 9) is int && data.get('terminalFontSizeSp', 9) >= 8 && data.get('terminalFontSizeSp', 9) <= 16 &&
+             data.get('maxTerminalLines', 120) is int && data.get('maxTerminalLines', 120) >= 60 && data.get('maxTerminalLines', 120) <= 2000 &&
+             data.get('terminalLineSpacing', 'NORMAL') in ['COMPACT', 'NORMAL', 'RELAXED'] &&
+             data.get('lightingMode', 'STANDARD') in ['OFF', 'SUBTLE', 'STANDARD', 'TURBO'] &&
+             isOptStr(data, 'vipWelcomeNote', 160) &&
+             isOptStr(data, 'macro1Label', 24) &&
+             isOptStr(data, 'macro1Command', 64) &&
+             isOptStr(data, 'macro2Label', 24) &&
+             isOptStr(data, 'macro2Command', 64) &&
+             data.get('freeVaultVersion', 0) is int && data.get('freeVaultVersion', 0) >= 0 &&
+             data.get('vipVaultVersion', 0) is int && data.get('vipVaultVersion', 0) >= 0 &&
+             isOptPinnedHashes(data) &&
+             isOptHttpsUrl(data, 'vercelApiUrl') &&
+             isOptStr(data, 'vercelCertPins', 500) &&
+             isOptStr(data, 'vercelHmacKey', 128) &&
+             isOptStr(data, 'vercelRequestPass', 128) &&
+             data.get('minAppVersionCode', 5) is int && data.get('minAppVersionCode', 5) >= 5 &&
+             (!('lastOpId' in data) || isValidHex64(data.lastOpId)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidVipFreePost(data) {
+      return data.enabled is bool &&
+             data.title is string && data.title.size() <= 100 &&
+             data.content is string && data.content.size() <= 1000 &&
+             data.linkUrl is string && data.linkUrl.size() <= 500 &&
+             (data.linkUrl == '' || data.linkUrl.matches('^https?://.+')) &&
+             (!('lastOpId' in data) || isValidHex64(data.lastOpId)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminVault(data) {
+      return data.adminEmail == 'mdrajababof23456@gmail.com' &&
+             isValidHex64(data.passwordHash) &&
+             isValidHex64(data.listToken) &&
+             isValidHex64(data.authBoxId) &&
+             data.passwordVersion is int && data.passwordVersion >= 1 &&
+             (!('lastOpId' in data) || isValidHex64(data.lastOpId)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminAuthBox(data, authBoxId) {
+      return isValidHex64(authBoxId) &&
+             data.authBoxId == authBoxId &&
+             data.adminEmail == 'mdrajababof23456@gmail.com' &&
+             isValidHex64(data.listToken) &&
+             data.passwordVersion is int && data.passwordVersion >= 1 &&
+             (!('lastOpId' in data) || isValidHex64(data.lastOpId)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidAdminSession(data) {
+      return isValidHex64(data.sessionId) &&
+             isValidDeviceId(data.deviceId) &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 120 &&
+             data.adminEmail == 'mdrajababof23456@gmail.com' &&
+             isValidHex64(data.passHash) &&
+             isValidHex64(data.listToken) &&
+             data.passwordVersion is int && data.passwordVersion >= 1 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminOp(data, opId) {
+      return isValidHex64(opId) &&
+             data.opId == opId &&
+             isValidHex64(data.sessionId) &&
+             data.action is string && data.action.size() >= 3 && data.action.size() <= 40 &&
+             (!('oldPassHash' in data) || isValidHex64(data.oldPassHash)) &&
+             (!('newPassHash' in data) || isValidHex64(data.newPassHash)) &&
+             (!('newListToken' in data) || isValidHex64(data.newListToken)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidRuntimeVaultSlot(data, slotId) {
+      return data.slotId == slotId &&
+             data.kind in ['FREE', 'VIP'] &&
+             data.encryptedBlob is string &&
+             data.encryptedBlob.size() >= 16 &&
+             data.encryptedBlob.size() <= 1024 &&
+             data.vaultVersion is int &&
+             data.vaultVersion >= 1 &&
+             (!('lastOpId' in data) || isValidHex64(data.lastOpId)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminVaultSecrets(data) {
+      return (!('freeEnc' in data) || (data.freeEnc is string && data.freeEnc.size() <= 1024)) &&
+             (!('vipEnc' in data) || (data.vipEnc is string && data.vipEnc.size() <= 1024)) &&
+             (!('vipSlotToken' in data) || data.vipSlotToken == '' || isValidHex64(data.vipSlotToken)) &&
+             data.freeVaultVersion is int && data.freeVaultVersion >= 0 &&
+             data.vipVaultVersion is int && data.vipVaultVersion >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidVercelAdminVaultDoc(data) {
+      return data.adminSecretEnc is string &&
+             data.adminSecretEnc.size() >= 16 &&
+             data.adminSecretEnc.size() <= 1024 &&
+             data.secretVersion is int && data.secretVersion >= 1 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /v5_vip_keys/{keyId} {
+      allow get: if isValidId(keyId);
+      allow list: if isGoogleAdmin();
+
+      allow create: if isValidId(keyId) &&
+                       incoming().keys().hasAll(['active']) &&
+                       incoming().keys().hasOnly([
+                         'active', 'deleted', 'durationDays', 'durationHours', 'maxUsers', 'usedCount', 'note',
+                         'used', 'usedByUid', 'usedByDeviceId', 'usedByDeviceName', 'usedByEmail',
+                         'vipSlotToken', 'vipVaultVersion',
+                         'lastOpId', 'redeemedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidVipKey(incoming()) &&
+                       isAdminAuthorizedForWrite('CREATE_KEY');
+
+      allow update: if isValidId(keyId) &&
+                       isValidVipKey(incoming()) && (
+                         isAdminActionIn(['UPDATE_KEY', 'REVOKE_VIP', 'DELETE_KEY', 'UPDATE_RUNTIME_VAULT']) ||
+                         isRedeemingVipKeySlot(keyId)
+                       );
+
+      allow delete: if isGoogleAdmin() && isValidId(keyId);
+
+      match /redemptions/{deviceId} {
+        allow get: if isValidId(keyId) && isValidDeviceId(deviceId);
+        allow list: if isGoogleAdmin();
+
+        allow create: if isValidId(keyId) &&
+                         isValidDeviceId(deviceId) &&
+                         incoming().deviceId == deviceId &&
+                         incoming().keys().hasAll(['deviceId', 'deviceName', 'redeemedAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['deviceId', 'deviceName', 'uid', 'redeemedAt', 'updatedAt']) &&
+                         isValidRedemption(incoming()) &&
+                         exists(/databases/$(database)/documents/v5_vip_keys/$(keyId)) &&
+                         get(/databases/$(database)/documents/v5_vip_keys/$(keyId)).data.active == true &&
+                         get(/databases/$(database)/documents/v5_vip_keys/$(keyId)).data.get('deleted', false) == false &&
+                         getAfter(/databases/$(database)/documents/v5_vip_keys/$(keyId)).data.usedCount ==
+                           get(/databases/$(database)/documents/v5_vip_keys/$(keyId)).data.get('usedCount', 0) + 1;
+
+        allow update: if isValidId(keyId) &&
+                         isValidDeviceId(deviceId) &&
+                         isValidRedemption(incoming()) && (
+                           isGoogleAdmin() || (
+                             incoming().deviceId == existing().deviceId &&
+                             incoming().deviceName == existing().deviceName &&
+                             incoming().get('uid', '') == existing().get('uid', '') &&
+                             incoming().redeemedAt == existing().redeemedAt &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']) &&
+                             exists(/databases/$(database)/documents/v5_vip_keys/$(keyId)) &&
+                             get(/databases/$(database)/documents/v5_vip_keys/$(keyId)).data.active == true &&
+                             get(/databases/$(database)/documents/v5_vip_keys/$(keyId)).data.get('deleted', false) == false
+                           )
+                         );
+
+        allow delete: if isGoogleAdmin() && isValidId(keyId) && isValidDeviceId(deviceId);
+      }
+    }
+
+    match /v5_blocked_devices/{deviceId} {
+      allow get: if isValidDeviceId(deviceId);
+      allow list: if isGoogleAdmin() || (
+        request.query.limit != null &&
+        request.query.limit >= 1 &&
+        request.query.limit <= 100
+      );
+
+      allow create: if isValidDeviceId(deviceId) &&
+                       incoming().deviceId == deviceId &&
+                       incoming().keys().hasAll(['deviceId', 'deviceName', 'blocked', 'blockedAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'deviceId', 'deviceName', 'reason', 'source', 'appVersion',
+                         'blocked', 'lastOpId', 'blockedAt', 'updatedAt'
+                       ]) &&
+                       isValidBlockedDevice(incoming()) && (
+                         isAdminAuthorizedForWrite('BLOCK_DEVICE') ||
+                         (
+                           incoming().blocked == true &&
+                           incoming().get('source', '') == 'TAMPER_SHIELD'
+                         )
+                       );
+
+      allow update: if isValidDeviceId(deviceId) &&
+                       incoming().deviceId == existing().deviceId &&
+                       incoming().blockedAt == existing().blockedAt &&
+                       incoming().keys().hasOnly([
+                         'deviceId', 'deviceName', 'reason', 'source', 'appVersion',
+                         'blocked', 'lastOpId', 'blockedAt', 'updatedAt'
+                       ]) &&
+                       isValidBlockedDevice(incoming()) && (
+                         isAdminActionIn(['BLOCK_DEVICE', 'UNBLOCK_DEVICE']) ||
+                         (
+                           incoming().blocked == true &&
+                           incoming().get('source', '') == 'TAMPER_SHIELD'
+                         )
+                       );
+
+      allow delete: if isGoogleAdmin() && isValidDeviceId(deviceId);
+    }
+
+    match /v5_tamper_alerts/{alertId} {
+      allow get: if isValidHex64(alertId);
+      allow list: if isGoogleAdmin() || (
+        request.query.limit != null &&
+        request.query.limit >= 1 &&
+        request.query.limit <= 100
+      );
+
+      allow create: if isValidHex64(alertId) &&
+                       incoming().alertId == alertId &&
+                       incoming().read == false &&
+                       incoming().source == 'TAMPER_SHIELD' &&
+                       isValidDeviceId(incoming().deviceId) &&
+                       incoming().deviceName is string &&
+                       incoming().deviceName.size() >= 1 && incoming().deviceName.size() <= 120 &&
+                       incoming().reason is string &&
+                       incoming().reason.size() >= 1 && incoming().reason.size() <= 200 &&
+                       incoming().appVersion is string &&
+                       incoming().appVersion.size() >= 1 && incoming().appVersion.size() <= 24 &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().keys().hasAll([
+                         'alertId', 'deviceId', 'deviceName', 'reason', 'source', 'appVersion', 'read', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'alertId', 'deviceId', 'deviceName', 'reason', 'source', 'appVersion', 'read', 'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isValidHex64(alertId) &&
+                       incoming().alertId == existing().alertId &&
+                       incoming().deviceId == existing().deviceId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().read is bool &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['read', 'lastOpId', 'updatedAt']) &&
+                       isAdminActionIn(['MARK_TAMPER_ALERT_READ']);
+
+      allow delete: if isGoogleAdmin() && isValidHex64(alertId);
+    }
+
+    match /v5_app_config/{configId} {
+      allow get: if configId == 'global';
+      allow list: if false;
+
+      allow create, update: if configId == 'global' &&
+                               incoming().keys().hasAll(['updatedAt']) &&
+                               incoming().keys().hasOnly([
+                                 'maintenanceMode', 'maintenanceMessage', 'vipOnlyLaunch', 'terminalInputLocked',
+                                 'blockNewRedemptions', 'allowDismissUpdate', 'forceUpdateTitle',
+                                 'announcement', 'bannerAccent', 'forceUpdateUrl', 'supportUrl', 'channelUrl',
+                                 'appTitleOverride', 'appSubtitleOverride', 'terminalFontSizeSp',
+                                 'maxTerminalLines', 'autoClearTopLogs',
+                                 'terminalLineSpacing', 'showLineNumbers', 'terminalWordWrap',
+                                 'showCopyLogBtn', 'confirmDeleteAccount',
+                                 'lightingMode', 'vipWingsEnabled', 'vipWelcomeNote',
+                                 'macro1Label', 'macro1Command', 'macro2Label', 'macro2Command',
+                                 'showLiveCounter', 'allowFloatingWindow', 'showQuickMacros',
+                                 'showDeleteAccountBtn', 'autoScrollTerminal', 'autoClearOnRestart', 'compactHeaderMode',
+                                 'freeVaultVersion', 'vipVaultVersion', 'pinnedCertHashes',
+                                 'vercelApiUrl', 'vercelCertPins', 'vercelHmacKey', 'vercelRequestPass', 'minAppVersionCode',
+                                 'lastOpId', 'updatedAt'
+                               ]) &&
+                               isValidAppConfig(incoming()) &&
+                               isAdminActionIn(['UPDATE_CONFIG', 'UPDATE_RUNTIME_VAULT']);
+
+      allow delete: if false;
+    }
+
+    match /v5_admin_lockouts/{deviceId} {
+      allow get: if isValidDeviceId(deviceId);
+      allow list: if isGoogleAdmin() || (
+        request.query.limit != null &&
+        request.query.limit >= 1 &&
+        request.query.limit <= 100
+      );
+
+      allow create: if isValidDeviceId(deviceId) &&
+                       incoming().deviceId == deviceId &&
+                       incoming().keys().hasAll([
+                         'deviceId', 'deviceName', 'failedAttempts', 'locked',
+                         'lastAttemptAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'deviceId', 'deviceName', 'failedAttempts', 'locked', 'reason',
+                         'lastOpId', 'lastAttemptAt', 'lockedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAdminLockout(incoming()) && (
+                         isAdminAuthorizedForWrite('UNLOCK_ADMIN_LOCKOUT') ||
+                         (
+                           incoming().failedAttempts == 1 &&
+                           incoming().locked == false
+                         )
+                       );
+
+      allow update: if isValidDeviceId(deviceId) &&
+                       incoming().deviceId == existing().deviceId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().keys().hasOnly([
+                         'deviceId', 'deviceName', 'failedAttempts', 'locked', 'reason',
+                         'lastOpId', 'lastAttemptAt', 'lockedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAdminLockout(incoming()) && (
+                         isAdminAuthorizedForWrite('UNLOCK_ADMIN_LOCKOUT') ||
+                         (
+                           incoming().failedAttempts == existing().failedAttempts + 1 &&
+                           incoming().locked == (incoming().failedAttempts >= 5 || existing().locked == true) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'deviceName', 'failedAttempts', 'locked', 'reason',
+                             'lastAttemptAt', 'lockedAt', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isGoogleAdmin() && isValidDeviceId(deviceId);
+    }
+
+    match /v5_app_posts/{postId} {
+      allow get: if postId == 'vip_free';
+      allow list: if false;
+
+      allow create, update: if postId == 'vip_free' &&
+                               incoming().keys().hasAll(['enabled', 'title', 'content', 'linkUrl', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['enabled', 'title', 'content', 'linkUrl', 'lastOpId', 'updatedAt']) &&
+                               isValidVipFreePost(incoming()) &&
+                               isAdminAuthorizedForWrite('PUBLISH_POST');
+
+      allow delete: if false;
+    }
+
+    match /v5_admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isGoogleAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    match /v5_admin_vault/{vaultId} {
+      allow get: if isGoogleAdmin() && (vaultId == 'credentials' || vaultId == 'runtime_secrets' || vaultId == 'vercel_admin');
+      allow list: if false;
+
+      allow create: if (
+                       vaultId == 'credentials' &&
+                       !vaultExists() &&
+                       incoming().keys().hasAll(['adminEmail', 'passwordHash', 'listToken', 'authBoxId', 'passwordVersion', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['adminEmail', 'passwordHash', 'listToken', 'authBoxId', 'passwordVersion', 'lastOpId', 'updatedAt']) &&
+                       isValidAdminVault(incoming()) &&
+                       incoming().passwordVersion == 1 && (
+                         isGoogleAdmin() ||
+                         matchesAdminCredentials(incoming().adminEmail, incoming().passwordHash)
+                       )
+                     ) || (
+                       vaultId == 'runtime_secrets' &&
+                       isGoogleAdmin() &&
+                       incoming().keys().hasAll(['freeVaultVersion', 'vipVaultVersion', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['freeEnc', 'vipEnc', 'vipSlotToken', 'freeVaultVersion', 'vipVaultVersion', 'updatedAt']) &&
+                       isValidAdminVaultSecrets(incoming())
+                     ) || (
+                       vaultId == 'vercel_admin' &&
+                       isGoogleAdmin() &&
+                       incoming().keys().hasAll(['adminSecretEnc', 'secretVersion', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['adminSecretEnc', 'secretVersion', 'updatedAt']) &&
+                       isValidVercelAdminVaultDoc(incoming())
+                     );
+
+      allow update: if (
+                       vaultId == 'credentials' &&
+                       vaultExists() &&
+                       incoming().keys().hasAll(['adminEmail', 'passwordHash', 'listToken', 'authBoxId', 'passwordVersion', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['adminEmail', 'passwordHash', 'listToken', 'authBoxId', 'passwordVersion', 'lastOpId', 'updatedAt']) &&
+                       isValidAdminVault(incoming()) &&
+                       incoming().adminEmail == existing().adminEmail &&
+                       incoming().passwordVersion == existing().passwordVersion + 1 && (
+                         isGoogleAdmin() || (
+                           'lastOpId' in incoming() &&
+                           isValidHex64(incoming().lastOpId) &&
+                           existsAfter(/databases/$(database)/documents/v5_admin_ops/$(incoming().lastOpId)) &&
+                           getAfter(/databases/$(database)/documents/v5_admin_ops/$(incoming().lastOpId)).data.action == 'CHANGE_PASSWORD' &&
+                           getAfter(/databases/$(database)/documents/v5_admin_ops/$(incoming().lastOpId)).data.oldPassHash == existing().passwordHash &&
+                           getAfter(/databases/$(database)/documents/v5_admin_ops/$(incoming().lastOpId)).data.newPassHash == incoming().passwordHash &&
+                           getAfter(/databases/$(database)/documents/v5_admin_ops/$(incoming().lastOpId)).data.newListToken == incoming().listToken &&
+                           existsAfter(/databases/$(database)/documents/v5_admin_auth_boxes/$(incoming().authBoxId))
+                         )
+                       )
+                     ) || (
+                       vaultId == 'runtime_secrets' &&
+                       isGoogleAdmin() &&
+                       incoming().keys().hasAll(['freeVaultVersion', 'vipVaultVersion', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['freeEnc', 'vipEnc', 'vipSlotToken', 'freeVaultVersion', 'vipVaultVersion', 'updatedAt']) &&
+                       isValidAdminVaultSecrets(incoming())
+                     ) || (
+                       vaultId == 'vercel_admin' &&
+                       isGoogleAdmin() &&
+                       incoming().keys().hasAll(['adminSecretEnc', 'secretVersion', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['adminSecretEnc', 'secretVersion', 'updatedAt']) &&
+                       isValidVercelAdminVaultDoc(incoming())
+                     );
+
+      allow delete: if false;
+    }
+
+    match /v5_admin_auth_boxes/{authBoxId} {
+      allow get: if isValidHex64(authBoxId);
+      allow list: if false;
+
+      allow create: if isValidAdminAuthBox(incoming(), authBoxId) &&
+                       incoming().keys().hasAll(['authBoxId', 'adminEmail', 'listToken', 'passwordVersion', 'createdAt']) &&
+                       incoming().keys().hasOnly(['authBoxId', 'adminEmail', 'listToken', 'passwordVersion', 'lastOpId', 'createdAt']) && (
+                         isGoogleAdmin() ||
+                         (
+                           !vaultExists() &&
+                           existsAfter(/databases/$(database)/documents/v5_admin_vault/credentials) &&
+                           getAfter(/databases/$(database)/documents/v5_admin_vault/credentials).data.authBoxId == authBoxId &&
+                           getAfter(/databases/$(database)/documents/v5_admin_vault/credentials).data.listToken == incoming().listToken &&
+                           getAfter(/databases/$(database)/documents/v5_admin_vault/credentials).data.passwordVersion == incoming().passwordVersion
+                         ) ||
+                         (
+                           vaultExists() &&
+                           'lastOpId' in incoming() &&
+                           isValidHex64(incoming().lastOpId) &&
+                           existsAfter(/databases/$(database)/documents/v5_admin_ops/$(incoming().lastOpId)) &&
+                           getAfter(/databases/$(database)/documents/v5_admin_ops/$(incoming().lastOpId)).data.action == 'CHANGE_PASSWORD' &&
+                           getAfter(/databases/$(database)/documents/v5_admin_ops/$(incoming().lastOpId)).data.oldPassHash == vaultData().passwordHash &&
+                           getAfter(/databases/$(database)/documents/v5_admin_ops/$(incoming().lastOpId)).data.newListToken == incoming().listToken &&
+                           existsAfter(/databases/$(database)/documents/v5_admin_vault/credentials) &&
+                           getAfter(/databases/$(database)/documents/v5_admin_vault/credentials).data.authBoxId == authBoxId
+                         )
+                       );
+
+      allow update: if false;
+
+      allow delete: if isValidHex64(authBoxId) && (
+        isGoogleAdmin() ||
+        (
+          vaultExists() &&
+          getAfter(/databases/$(database)/documents/v5_admin_vault/credentials).data.passwordVersion > vaultData().passwordVersion &&
+          getAfter(/databases/$(database)/documents/v5_admin_vault/credentials).data.authBoxId != authBoxId
+        )
+      );
+    }
+
+    match /v5_admin_sessions/{sessionId} {
+      allow get: if isValidHex64(sessionId) && (
+        isGoogleAdmin() || (
+          existing().adminEmail == 'mdrajababof23456@gmail.com' && (
+            vaultExists()
+              ? (
+                  existing().passHash == vaultData().passwordHash &&
+                  existing().passwordVersion == vaultData().passwordVersion
+                )
+              : (existing().passHash == bootstrapPassHash())
+          )
+        )
+      );
+      allow list: if false;
+
+      allow create: if isValidHex64(sessionId) &&
+                       incoming().sessionId == sessionId &&
+                       !isDeviceAdminLocked(incoming().deviceId) &&
+                       incoming().keys().hasAll([
+                         'sessionId', 'deviceId', 'deviceName', 'adminEmail',
+                         'passHash', 'listToken', 'passwordVersion', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'sessionId', 'deviceId', 'deviceName', 'adminEmail',
+                         'passHash', 'listToken', 'passwordVersion', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAdminSession(incoming()) && (
+                         isGoogleAdmin() ||
+                         matchesAdminCredentials(incoming().adminEmail, incoming().passHash)
+                       );
+
+      allow update: if isValidHex64(sessionId) &&
+                       incoming().sessionId == existing().sessionId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().deviceId == existing().deviceId &&
+                       incoming().adminEmail == existing().adminEmail &&
+                       incoming().keys().hasOnly([
+                         'sessionId', 'deviceId', 'deviceName', 'adminEmail',
+                         'passHash', 'listToken', 'passwordVersion', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAdminSession(incoming()) && (
+                         isGoogleAdmin() || (
+                           incoming().passHash == getAfter(/databases/$(database)/documents/v5_admin_vault/credentials).data.passwordHash &&
+                           incoming().listToken == getAfter(/databases/$(database)/documents/v5_admin_vault/credentials).data.listToken &&
+                           incoming().passwordVersion == getAfter(/databases/$(database)/documents/v5_admin_vault/credentials).data.passwordVersion
+                         )
+                       );
+
+      allow delete: if isValidHex64(sessionId);
+    }
+
+    match /v5_admin_ops/{opId} {
+      allow get, list, update, delete: if false;
+
+      allow create: if isValidHex64(opId) &&
+                       incoming().opId == opId &&
+                       incoming().keys().hasAll(['opId', 'sessionId', 'action', 'createdAt']) &&
+                       incoming().keys().hasOnly([
+                         'opId', 'sessionId', 'action', 'oldPassHash', 'newPassHash', 'newListToken', 'createdAt'
+                       ]) &&
+                       isValidAdminOp(incoming(), opId) &&
+                       isValidActiveSession(incoming().sessionId);
+    }
+
+    match /v5_admin_spaces/{listToken} {
+      allow read, write: if false;
+
+      match /keys/{keyId} {
+        allow list: if isGoogleAdmin() || isValidVaultListToken(listToken);
+        allow get: if isValidId(keyId) && (isGoogleAdmin() || isValidVaultListToken(listToken));
+        allow create, update: if isValidId(keyId) &&
+                                 incoming().keyId == keyId &&
+                                 incoming().keys().hasAll(['keyId', 'createdAt']) &&
+                                 incoming().keys().hasOnly(['keyId', 'createdAt']) &&
+                                 incoming().createdAt is timestamp && incoming().createdAt <= request.time && (
+                                   isGoogleAdmin() || isValidVaultListToken(listToken)
+                                 );
+        allow delete: if isValidId(keyId) && (isGoogleAdmin() || isValidVaultListToken(listToken));
+      }
+
+      match /blocked/{deviceId} {
+        allow list: if isGoogleAdmin() || isValidVaultListToken(listToken);
+        allow get: if isValidDeviceId(deviceId) && (isGoogleAdmin() || isValidVaultListToken(listToken));
+        allow create, update: if isValidDeviceId(deviceId) &&
+                                 incoming().deviceId == deviceId &&
+                                 incoming().keys().hasAll(['deviceId', 'createdAt']) &&
+                                 incoming().keys().hasOnly(['deviceId', 'createdAt']) &&
+                                 incoming().createdAt is timestamp && incoming().createdAt <= request.time && (
+                                   isGoogleAdmin() || isValidVaultListToken(listToken)
+                                 );
+        allow delete: if isValidDeviceId(deviceId) && (isGoogleAdmin() || isValidVaultListToken(listToken));
+      }
+
+      match /vault/{docId} {
+        allow list: if false;
+        allow get: if (docId == 'secrets' || docId == 'vercel') && (isGoogleAdmin() || isValidVaultListToken(listToken));
+        allow create, update: if (
+                                 docId == 'secrets' &&
+                                 incoming().keys().hasAll(['freeVaultVersion', 'vipVaultVersion', 'updatedAt']) &&
+                                 incoming().keys().hasOnly([
+                                   'freeEnc', 'vipEnc', 'vipSlotToken', 'freeVaultVersion', 'vipVaultVersion', 'updatedAt'
+                                 ]) &&
+                                 isValidAdminVaultSecrets(incoming()) && (
+                                   isGoogleAdmin() || isValidVaultListToken(listToken)
+                                 )
+                               ) || (
+                                 docId == 'vercel' &&
+                                 incoming().keys().hasAll(['adminSecretEnc', 'secretVersion', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['adminSecretEnc', 'secretVersion', 'updatedAt']) &&
+                                 isValidVercelAdminVaultDoc(incoming()) && (
+                                   isGoogleAdmin() || isValidVaultListToken(listToken)
+                                 )
+                               );
+        allow delete: if (docId == 'secrets' || docId == 'vercel') && (isGoogleAdmin() || isValidVaultListToken(listToken));
+      }
+    }
+
+    match /v5_runtime_vault/{slotId} {
+      allow get: if slotId == 'free_slot' || isValidHex64(slotId);
+      allow list: if false;
+
+      allow create, update: if (slotId == 'free_slot' || isValidHex64(slotId)) &&
+                               incoming().keys().hasAll(['slotId', 'kind', 'encryptedBlob', 'vaultVersion', 'updatedAt']) &&
+                               incoming().keys().hasOnly([
+                                 'slotId', 'kind', 'encryptedBlob', 'vaultVersion', 'lastOpId', 'updatedAt'
+                               ]) &&
+                               isValidRuntimeVaultSlot(incoming(), slotId) &&
+                               isAdminAuthorizedForWrite('UPDATE_RUNTIME_VAULT');
+
+      allow delete: if (slotId == 'free_slot' || isValidHex64(slotId)) && (
+        isGoogleAdmin() || (
+          existsAfter(/databases/$(database)/documents/v5_app_config/global) &&
+          checkConfigAfterOp(
+            getAfter(/databases/$(database)/documents/v5_app_config/global).data,
+            ['UPDATE_RUNTIME_VAULT']
+          )
+        )
+      );
+    }
+
+    match /v5_vercel_vault/{docId} {
+      allow get: if docId == 'secrets';
+      allow list: if false;
+
+      allow create, update: if docId == 'secrets' &&
+                               incoming().sealedVaultBlob is string &&
+                               incoming().sealedVaultBlob.size() >= 16 &&
+                               incoming().sealedVaultBlob.size() <= 4096 &&
+                               incoming().vaultVersion is int && incoming().vaultVersion >= 1 &&
+                               (!('lastOpId' in incoming()) || isValidHex64(incoming().lastOpId)) &&
+                               incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                               incoming().keys().hasAll(['sealedVaultBlob', 'vaultVersion', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['sealedVaultBlob', 'vaultVersion', 'lastOpId', 'updatedAt']) &&
+                               isAdminActionIn(['UPDATE_RUNTIME_VAULT']);
+
+      allow delete: if isGoogleAdmin() && docId == 'secrets';
+    }
+
+    match /v5_app_users/{deviceId} {
+      allow get: if isValidDeviceId(deviceId);
+      allow list: if isGoogleAdmin() || (
+        request.query.limit != null &&
+        request.query.limit >= 1 &&
+        request.query.limit <= 150
+      );
+
+      allow create: if isValidAppUser(incoming(), deviceId) &&
+                       incoming().keys().hasAll(['deviceId', 'deviceName', 'appVersion', 'vipActive', 'firstSeenAt', 'lastSeenAt']) &&
+                       incoming().keys().hasOnly(['deviceId', 'deviceName', 'appVersion', 'vipActive', 'firstSeenAt', 'lastSeenAt']);
+
+      allow update: if isValidAppUser(incoming(), deviceId) &&
+                       incoming().deviceId == existing().deviceId &&
+                       incoming().firstSeenAt == existing().firstSeenAt &&
+                       incoming().keys().hasAll(['deviceId', 'deviceName', 'appVersion', 'vipActive', 'firstSeenAt', 'lastSeenAt']) &&
+                       incoming().keys().hasOnly(['deviceId', 'deviceName', 'appVersion', 'vipActive', 'firstSeenAt', 'lastSeenAt']);
+
+      allow delete: if isGoogleAdmin() && isValidDeviceId(deviceId);
+    }
+  }
+}

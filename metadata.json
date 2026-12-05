@@ -1,0 +1,6 @@
+{
+  "name": "ARIYAN GLORY PRO",
+  "description": "Dedicated Android Python runtime and interactive terminal for ARIYAN GLORY PRO.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

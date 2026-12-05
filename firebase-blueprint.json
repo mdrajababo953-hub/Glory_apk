@@ -1,0 +1,344 @@
+{
+  "entities": {
+    "VipKey": {
+      "title": "VipKey",
+      "description": "V5 admin-managed multi-user / multi-hour VIP access key with server-enforced slot cap.",
+      "type": "object",
+      "properties": {
+        "active": { "type": "boolean", "description": "Whether the key is enabled by Admin." },
+        "deleted": { "type": "boolean", "description": "Whether the key was archived/deleted by Admin." },
+        "durationDays": { "type": "integer", "description": "Display/fallback validity days (1..365)." },
+        "durationHours": { "type": "integer", "description": "Exact validity duration in hours after redemption (1..8760)." },
+        "maxUsers": { "type": "integer", "description": "Maximum unique devices/users allowed to activate this key (1..10000)." },
+        "usedCount": { "type": "integer", "description": "Current number of unique devices that activated this key." },
+        "note": { "type": "string", "description": "Optional admin label or customer note." },
+        "used": { "type": "boolean", "description": "True when all slots are full (usedCount >= maxUsers)." },
+        "usedByUid": { "type": "string", "description": "Optional UID if redeemed while signed in." },
+        "usedByDeviceId": { "type": "string", "description": "Latest device shield ID that claimed this key." },
+        "usedByDeviceName": { "type": "string", "description": "Latest phone manufacturer and model that claimed this key." },
+        "usedByEmail": { "type": "string", "description": "Optional verified email of redeemer." },
+        "vipSlotToken": { "type": "string", "description": "64-hex capability token pointing to /v5_runtime_vault/{vipSlotToken} for VIP archive unlock." },
+        "vipVaultVersion": { "type": "integer", "description": "Version of the VIP archive secret synchronized into this key." },
+        "lastOpId": { "type": "string", "description": "Admin operation ID authorizing create/update." },
+        "redeemedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest redemption." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Key creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last modification timestamp." }
+      },
+      "required": ["active"]
+    },
+    "VipKeyRedemption": {
+      "title": "VipKeyRedemption",
+      "description": "Per-device redemption record under /v5_vip_keys/{keyId}/redemptions/{deviceId} ensuring 1 slot per device.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "description": "64-char SHA-256 device shield ID matching document ID." },
+        "deviceName": { "type": "string", "description": "Device model name at activation time." },
+        "uid": { "type": "string", "description": "Optional Firebase Auth UID." },
+        "redeemedAt": { "type": "string", "format": "date-time", "description": "Immutable server timestamp when this device claimed a slot." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Update timestamp." }
+      },
+      "required": ["deviceId", "deviceName", "redeemedAt", "updatedAt"]
+    },
+    "BlockedDevice": {
+      "title": "BlockedDevice",
+      "description": "V5 admin-controlled device ban record preventing blocked devices from running VIP or activating keys.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "description": "64-char SHA-256 device shield ID matching document ID." },
+        "deviceName": { "type": "string", "description": "Blocked phone model name for Admin visibility." },
+        "reason": { "type": "string", "description": "Optional reason shown when blocked." },
+        "blocked": { "type": "boolean", "description": "Whether this device is currently blocked." },
+        "lastOpId": { "type": "string", "description": "Admin operation ID authorizing block/unblock." },
+        "blockedAt": { "type": "string", "format": "date-time", "description": "Immutable block creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last modification timestamp." }
+      },
+      "required": ["deviceId", "deviceName", "blocked", "blockedAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Optional explicit admin UID record managed via Firebase Console.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "description": "Role label (admin)." }
+      },
+      "required": ["role"]
+    },
+    "AdminLockout": {
+      "title": "AdminLockout",
+      "description": "Permanent per-device brute-force lockout record triggered after 5 failed Admin login attempts.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "description": "64-char SHA-256 device shield ID matching document ID." },
+        "deviceName": { "type": "string", "description": "Phone model and OS label for Admin audit." },
+        "failedAttempts": { "type": "integer", "description": "Count of failed Admin login attempts (0..50)." },
+        "locked": { "type": "boolean", "description": "True when device is permanently blocked from Admin login (>= 5 attempts)." },
+        "reason": { "type": "string", "description": "Lockout reason details." },
+        "lastOpId": { "type": "string", "description": "Admin operation ID authorizing unlock." },
+        "lastAttemptAt": { "type": "string", "format": "date-time", "description": "Timestamp of latest failed login attempt." },
+        "lockedAt": { "type": "string", "format": "date-time", "description": "Timestamp when permanent block was triggered." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last modification timestamp." }
+      },
+      "required": ["deviceId", "deviceName", "failedAttempts", "locked", "lastAttemptAt", "createdAt", "updatedAt"]
+    },
+    "GlobalAppConfig": {
+      "title": "GlobalAppConfig",
+      "description": "V5 admin-controlled global runtime, security, branding, and terminal customization configuration (TTL-cached).",
+      "type": "object",
+      "properties": {
+        "maintenanceMode": { "type": "boolean", "description": "When true, pauses normal user execution." },
+        "maintenanceMessage": { "type": "string", "description": "Custom maintenance message shown to non-admin users." },
+        "vipOnlyLaunch": { "type": "boolean", "description": "When true, requires active VIP pass to start runtime." },
+        "terminalInputLocked": { "type": "boolean", "description": "When true, locks interactive terminal command input for non-admin users." },
+        "blockNewRedemptions": { "type": "boolean", "description": "When true, temporarily pauses new VIP key redemptions." },
+        "allowDismissUpdate": { "type": "boolean", "description": "When false, hides Dismiss button on Force Update modal." },
+        "forceUpdateTitle": { "type": "string", "description": "Optional custom title on Force Update dialog." },
+        "announcement": { "type": "string", "description": "Global announcement displayed at top of the app." },
+        "bannerAccent": { "type": "string", "description": "Broadcast banner accent theme (GOLD, CYAN, EMERALD, CRIMSON)." },
+        "forceUpdateUrl": { "type": "string", "description": "Optional https:// or http:// server-pushed update notice link." },
+        "supportUrl": { "type": "string", "description": "Optional https:// or http:// support link shown on gates and VIP dialog." },
+        "channelUrl": { "type": "string", "description": "Optional https:// or http:// community channel link shown in VIP portal." },
+        "appTitleOverride": { "type": "string", "description": "Optional custom displayed header title override." },
+        "appSubtitleOverride": { "type": "string", "description": "Optional custom displayed header subtitle/tagline." },
+        "terminalFontSizeSp": { "type": "integer", "description": "Console terminal font size in sp (8..16)." },
+        "maxTerminalLines": { "type": "integer", "description": "Maximum scrollback lines kept in terminal buffer (100..2000)." },
+        "terminalLineSpacing": { "type": "string", "description": "Line spacing density (COMPACT, NORMAL, RELAXED)." },
+        "showLineNumbers": { "type": "boolean", "description": "Prepend line index prefix to terminal lines." },
+        "terminalWordWrap": { "type": "boolean", "description": "Wrap long terminal lines inside viewport width." },
+        "showCopyLogBtn": { "type": "boolean", "description": "Show 1-tap Copy All Log button in terminal header." },
+        "confirmDeleteAccount": { "type": "boolean", "description": "Prompt confirmation dialog before wiping accounts.json." },
+        "lightingMode": { "type": "string", "description": "Cyber RGB lighting mode (OFF, SUBTLE, STANDARD, TURBO)." },
+        "vipWingsEnabled": { "type": "boolean", "description": "Display animated royal dual wings crest in VIP Lounge." },
+        "vipWelcomeNote": { "type": "string", "description": "Optional custom welcome tagline inside VIP Lounge." },
+        "macro1Label": { "type": "string", "description": "Label of VIP Quick Macro 1 pill." },
+        "macro1Command": { "type": "string", "description": "Command sent to stdin by VIP Quick Macro 1." },
+        "macro2Label": { "type": "string", "description": "Label of VIP Quick Macro 2 pill." },
+        "macro2Command": { "type": "string", "description": "Command sent to stdin by VIP Quick Macro 2." },
+        "showLiveCounter": { "type": "boolean", "description": "Legacy toggle kept for config parity (offline in V5)." },
+        "allowFloatingWindow": { "type": "boolean", "description": "Allow floating picture-in-picture terminal window." },
+        "showQuickMacros": { "type": "boolean", "description": "Show quick macro command pills in VIP command deck." },
+        "showDeleteAccountBtn": { "type": "boolean", "description": "Show delete accounts button in console bar." },
+        "autoScrollTerminal": { "type": "boolean", "description": "Auto-scroll terminal output to bottom as lines arrive." },
+        "autoClearOnRestart": { "type": "boolean", "description": "Automatically clear console output on session restart." },
+        "compactHeaderMode": { "type": "boolean", "description": "Use compact slim header spacing." },
+        "freeVaultVersion": { "type": "integer", "description": "Current version of the Free GitHub archive vault secret." },
+        "vipVaultVersion": { "type": "integer", "description": "Current version of the VIP GitHub archive vault secret." },
+        "pinnedCertHashes": { "type": "string", "description": "Optional comma-separated official APK signing certificate SHA-256 hex fingerprints." },
+        "lastOpId": { "type": "string", "description": "Admin operation ID authorizing config update." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Latest config update timestamp." }
+      },
+      "required": ["updatedAt"]
+    },
+    "VipFreePost": {
+      "title": "VipFreePost",
+      "description": "V5 admin-published free VIP post & optional external link loaded on demand in VIP dialog.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "description": "Whether the free VIP post option is active for users." },
+        "title": { "type": "string", "description": "Short post heading (e.g. vip key free)." },
+        "content": { "type": "string", "description": "Post message or free key text." },
+        "linkUrl": { "type": "string", "description": "Optional https:// or http:// URL opened by the goo button." },
+        "lastOpId": { "type": "string", "description": "Admin operation ID authorizing post update." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Latest post update timestamp." }
+      },
+      "required": ["enabled", "title", "content", "linkUrl", "updatedAt"]
+    },
+    "AdminVaultCredentials": {
+      "title": "AdminVaultCredentials",
+      "description": "Write-only/rule-verified online admin password vault (/v5_admin_vault/credentials).",
+      "type": "object",
+      "properties": {
+        "adminEmail": { "type": "string", "description": "Canonical admin Gmail address." },
+        "passwordHash": { "type": "string", "description": "64-hex SHA-256 hash of domain-separated admin password." },
+        "listToken": { "type": "string", "description": "256-bit hex capability token rotated on password change." },
+        "authBoxId": { "type": "string", "description": "64-hex lookup key matching /v5_admin_auth_boxes/{authBoxId}." },
+        "passwordVersion": { "type": "integer", "description": "Monotonic version incremented on password change." },
+        "lastOpId": { "type": "string", "description": "Admin operation ID authorizing rotation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last credential update timestamp." }
+      },
+      "required": ["adminEmail", "passwordHash", "listToken", "authBoxId", "passwordVersion", "updatedAt"]
+    },
+    "AdminAuthBox": {
+      "title": "AdminAuthBox",
+      "description": "Password-derived capability box readable only if caller knows exact SHA-256 authBoxId.",
+      "type": "object",
+      "properties": {
+        "authBoxId": { "type": "string", "description": "64-hex box ID matching document ID." },
+        "adminEmail": { "type": "string", "description": "Admin email." },
+        "listToken": { "type": "string", "description": "64-hex catalog token." },
+        "passwordVersion": { "type": "integer", "description": "Matching passwordVersion." },
+        "lastOpId": { "type": "string", "description": "Optional admin operation ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["authBoxId", "adminEmail", "listToken", "passwordVersion", "createdAt"]
+    },
+    "AdminSession": {
+      "title": "AdminSession",
+      "description": "Server-verified admin session token tied to passwordVersion; auto-invalidated on password change.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "description": "64-hex random session token matching document ID." },
+        "deviceId": { "type": "string", "description": "Device shield ID." },
+        "deviceName": { "type": "string", "description": "Readable device name." },
+        "adminEmail": { "type": "string", "description": "Admin email." },
+        "passHash": { "type": "string", "description": "Verified password hash matching vault." },
+        "listToken": { "type": "string", "description": "Active catalog token." },
+        "passwordVersion": { "type": "integer", "description": "Active password version." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Update server timestamp." }
+      },
+      "required": ["sessionId", "deviceId", "deviceName", "adminEmail", "passHash", "listToken", "passwordVersion", "createdAt", "updatedAt"]
+    },
+    "AdminOp": {
+      "title": "AdminOp",
+      "description": "Write-only atomic authorization proof document paired with admin mutations via WriteBatch.",
+      "type": "object",
+      "properties": {
+        "opId": { "type": "string", "description": "64-hex random operation ID." },
+        "sessionId": { "type": "string", "description": "Active verified admin session ID." },
+        "action": { "type": "string", "description": "Authorized action name." },
+        "oldPassHash": { "type": "string", "description": "Current password hash proof for password changes." },
+        "newPassHash": { "type": "string", "description": "New password hash for password changes." },
+        "newListToken": { "type": "string", "description": "New rotated listToken for password changes." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["opId", "sessionId", "action", "createdAt"]
+    },
+    "AdminKeyCatalogItem": {
+      "title": "AdminKeyCatalogItem",
+      "description": "Catalog pointer under /v5_admin_spaces/{listToken}/keys/{keyId}.",
+      "type": "object",
+      "properties": {
+        "keyId": { "type": "string", "description": "VIP key document ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["keyId", "createdAt"]
+    },
+    "AdminBlockedCatalogItem": {
+      "title": "AdminBlockedCatalogItem",
+      "description": "Catalog pointer under /v5_admin_spaces/{listToken}/blocked/{deviceId}.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "description": "Blocked device ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["deviceId", "createdAt"]
+    },
+    "AppUser": {
+      "title": "AppUser",
+      "description": "Quota-safe per-device user directory record checked in at most once every 12h and read by Admin once every 2.5h.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "description": "64-char SHA-256 anonymized device shield ID." },
+        "deviceName": { "type": "string", "description": "Readable phone model and OS label." },
+        "appVersion": { "type": "string", "description": "Installed app version name." },
+        "vipActive": { "type": "boolean", "description": "Whether device currently has an active VIP grant." },
+        "firstSeenAt": { "type": "string", "format": "date-time", "description": "Immutable first registration timestamp." },
+        "lastSeenAt": { "type": "string", "format": "date-time", "description": "Latest check-in timestamp." }
+      },
+      "required": ["deviceId", "deviceName", "appVersion", "vipActive", "firstSeenAt", "lastSeenAt"]
+    },
+    "RuntimeVaultSlot": {
+      "title": "RuntimeVaultSlot",
+      "description": "AES-256-GCM sealed GitHub archive secret stored at /v5_runtime_vault/{slotId} (never plaintext).",
+      "type": "object",
+      "properties": {
+        "slotId": { "type": "string", "description": "'free_slot' or 64-hex capability token." },
+        "kind": { "type": "string", "description": "FREE or VIP." },
+        "encryptedBlob": { "type": "string", "description": "Base64 AES-256-GCM transport ciphertext." },
+        "vaultVersion": { "type": "integer", "description": "Monotonic version rotated on password update." },
+        "lastOpId": { "type": "string", "description": "Admin operation ID." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["slotId", "kind", "encryptedBlob", "vaultVersion", "updatedAt"]
+    },
+    "AdminVaultSecrets": {
+      "title": "AdminVaultSecrets",
+      "description": "Admin-only encrypted persistence of both GitHub archive passwords for cross-device Admin editing.",
+      "type": "object",
+      "properties": {
+        "freeEnc": { "type": "string", "description": "Encrypted File 1 (Free) password." },
+        "vipEnc": { "type": "string", "description": "Encrypted File 2 (VIP) password." },
+        "vipSlotToken": { "type": "string", "description": "Active 64-hex VIP vault slot token." },
+        "freeVaultVersion": { "type": "integer", "description": "Free secret version." },
+        "vipVaultVersion": { "type": "integer", "description": "VIP secret version." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["freeVaultVersion", "vipVaultVersion", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/v5_vip_keys/{keyId}": {
+      "schema": { "$ref": "#/entities/VipKey" },
+      "description": "V5 admin-managed VIP access keys."
+    },
+    "/v5_vip_keys/{keyId}/redemptions/{deviceId}": {
+      "schema": { "$ref": "#/entities/VipKeyRedemption" },
+      "description": "Per-device redemption record enforcing 1 slot per unique device."
+    },
+    "/v5_blocked_devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/BlockedDevice" },
+      "description": "V5 admin-managed blocked device list."
+    },
+    "/v5_app_config/{configId}": {
+      "schema": { "$ref": "#/entities/GlobalAppConfig" },
+      "description": "V5 global app configuration document at configId='global'."
+    },
+    "/v5_app_posts/{postId}": {
+      "schema": { "$ref": "#/entities/VipFreePost" },
+      "description": "V5 admin-published free VIP post at postId='vip_free'."
+    },
+    "/v5_admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "V5 console-managed admin allowlist documents."
+    },
+    "/v5_admin_lockouts/{deviceId}": {
+      "schema": { "$ref": "#/entities/AdminLockout" },
+      "description": "V5 brute-force lockout records after 5 failed Admin login attempts."
+    },
+    "/v5_admin_vault/{vaultId}": {
+      "schema": { "$ref": "#/entities/AdminVaultCredentials" },
+      "description": "V5 server-only online admin credentials at vaultId='credentials'."
+    },
+    "/v5_admin_auth_boxes/{authBoxId}": {
+      "schema": { "$ref": "#/entities/AdminAuthBox" },
+      "description": "V5 password-derived lookup boxes keyed by SHA-256 hash."
+    },
+    "/v5_admin_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AdminSession" },
+      "description": "V5 active admin session records invalidated automatically on password rotation."
+    },
+    "/v5_admin_ops/{opId}": {
+      "schema": { "$ref": "#/entities/AdminOp" },
+      "description": "V5 write-only atomic authorization proof documents for admin actions."
+    },
+    "/v5_admin_spaces/{listToken}/keys/{keyId}": {
+      "schema": { "$ref": "#/entities/AdminKeyCatalogItem" },
+      "description": "V5 private capability-scoped index of VIP key IDs for Password-Admin."
+    },
+    "/v5_admin_spaces/{listToken}/blocked/{deviceId}": {
+      "schema": { "$ref": "#/entities/AdminBlockedCatalogItem" },
+      "description": "V5 private capability-scoped index of blocked device IDs for Password-Admin."
+    },
+    "/v5_app_users/{deviceId}": {
+      "schema": { "$ref": "#/entities/AppUser" },
+      "description": "V5 quota-safe per-device user directory with 12h client check-in and 2.5h Admin 1-query cache."
+    },
+    "/v5_runtime_vault/{slotId}": {
+      "schema": { "$ref": "#/entities/RuntimeVaultSlot" },
+      "description": "AES-256-GCM sealed GitHub archive secret slots ('free_slot' or unguessable 64-hex VIP capability token)."
+    },
+    "/v5_admin_spaces/{listToken}/vault/{docId}": {
+      "schema": { "$ref": "#/entities/AdminVaultSecrets" },
+      "description": "Capability-scoped Admin vault storing encrypted copies of both GitHub archive passwords at docId='secrets'."
+    },
+    "/v5_tamper_alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/TamperAlert" },
+      "description": "Unread/resolved tamper intrusion alerts dispatched to the Admin Panel."
+    },
+    "/v5_vercel_vault/{docId}": {
+      "schema": { "$ref": "#/entities/VercelVault" },
+      "description": "Encrypted GitHub archive secrets sealed using Vercel-only ARIYAN_VAULT_MASTER_KEY."
+    }
+  }
+}
